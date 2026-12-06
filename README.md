@@ -206,6 +206,8 @@ DSH 内置的 `dsh-llm-retry` 会按既有策略重试该步（默认 5 次，50
 
 MIT
 
-## 收录声明
+## Listing statement / 收录声明
+
+This project authorizes [DSH Plugin](https://dsh-plugin.org/) to list this repository and display its plugin information.
 
 本项目授权 [DSH Plugin](https://dsh-plugin.org/) 收录本仓库，并在该站展示插件信息。
