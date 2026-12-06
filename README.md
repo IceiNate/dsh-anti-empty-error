@@ -67,7 +67,7 @@ is touched.
 From npm:
 
 ```powershell
-dsh plugin --profile desktop add anti-empty-error
+dsh plugin --profile web add anti-empty-error
 ```
 
 Or wire it in by hand. The plugin is loaded through an explicit `insert` entry in
