@@ -1,6 +1,6 @@
-# dsh-anti-empty-error: retry a turn that produced no usable content.
+# anti-empty-error: retry a turn that produced no usable content.
 # All behaviour lives in the defaults in lib/index.js; override here if needed.
 - insert:
-    - id: 'dsh-anti-empty-error'
-      name: 'dsh-anti-empty-error'
+    - id: 'anti-empty-error'
+      name: 'anti-empty-error'
       config: {}

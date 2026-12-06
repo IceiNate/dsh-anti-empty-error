@@ -1,5 +1,6 @@
-// Register dsh-anti-empty-error in a DSH profile: dependency + bundle + node_modules link.
-// Equivalent to `dsh plugin --profile <name> add link:<this dir>`.
+// Register anti-empty-error in a DSH profile.
+// Three things: a `link:` dependency, a node_modules junction, and an explicit
+// `insert` entry in the profile's cordis.patch.yml (no bundle discovery).
 // Usage: node install-profile.cjs [profileDir]
 const fs = require('node:fs')
 const os = require('node:os')
@@ -8,49 +9,50 @@ const path = require('node:path')
 const profile = process.argv[2]
   || process.env.DSH_PROFILE_DIR
   || path.join(os.homedir(), '.dsh', 'profiles', 'desktop')
-const LEGACY = ['dsh-antidegen', 'anti-empty-error']
-const NEW = 'dsh-anti-empty-error'
+const NAME = 'anti-empty-error'
+const LEGACY = ['dsh-antidegen', 'dsh-anti-empty-error']
 const source = path.resolve(__dirname).replace(/\\/g, '/')
 const pkgPath = path.join(profile, 'package.json')
+const patchPath = path.join(profile, 'cordis.patch.yml')
 
-const raw = fs.readFileSync(pkgPath, 'utf8')
-const manifest = JSON.parse(raw)
+const manifest = JSON.parse(fs.readFileSync(pkgPath, 'utf8'))
 
 let changed = false
-for (const OLD of LEGACY) {
-  if (manifest.dependencies && OLD in manifest.dependencies) {
-    delete manifest.dependencies[OLD]
+manifest.dependencies = manifest.dependencies || {}
+for (const old of LEGACY) {
+  if (old in manifest.dependencies) {
+    delete manifest.dependencies[old]
     changed = true
-    console.log('removed dependency', OLD)
+    console.log('removed dependency', old)
   }
 }
-manifest.dependencies = manifest.dependencies || {}
-if (manifest.dependencies[NEW] !== `link:${source}`) {
-  manifest.dependencies[NEW] = `link:${source}`
+if (manifest.dependencies[NAME] !== `link:${source}`) {
+  manifest.dependencies[NAME] = `link:${source}`
   changed = true
-  console.log('set dependency', NEW)
+  console.log('set dependency', NAME)
 }
 
+// The plugin is inserted explicitly, so it must not also arrive as a bundle:
+// two registrations would run the guard twice.
 manifest.dsh = manifest.dsh || {}
 manifest.dsh.profile = manifest.dsh.profile || {}
-const bundles = (manifest.dsh.profile.bundles || []).filter((name) => !LEGACY.includes(name))
-if (!bundles.includes(NEW)) {
-  bundles.push(NEW)
+const sawBundles = manifest.dsh.profile.bundles || []
+const bundles = sawBundles.filter((name) => name !== NAME && !LEGACY.includes(name))
+if (bundles.length !== sawBundles.length) {
   changed = true
-  console.log('added bundle', NEW)
+  console.log('removed bundle entry', NAME)
 }
 manifest.dsh.profile.bundles = bundles
 
 if (changed) {
-  const backup = pkgPath + '.bak-' + NEW
-  try { fs.copyFileSync(pkgPath, backup); console.log('backup:', path.basename(backup)) } catch { /* first run: nothing to back up */ }
+  const backup = pkgPath + '.bak-' + NAME
+  try { fs.copyFileSync(pkgPath, backup); console.log('backup:', path.basename(backup)) } catch { /* nothing to back up */ }
   fs.writeFileSync(pkgPath, JSON.stringify(manifest, null, 2) + '\n', 'utf8')
   console.log('manifest written')
 } else {
   console.log('manifest unchanged')
 }
 
-// Drop the old names entirely: dependency, bundle entry, and any leftover link.
 // `existsSync` reports false for a dangling junction, so probe with lstat.
 function removeLinkIfPresent(linkPath) {
   let entry
@@ -64,24 +66,43 @@ function removeLinkIfPresent(linkPath) {
   }
 }
 
-for (const OLD of LEGACY) {
-  const oldLink = path.join(profile, 'node_modules', OLD)
-  if (removeLinkIfPresent(oldLink)) console.log('removed junction', OLD)
+for (const old of LEGACY) {
+  const oldLink = path.join(profile, 'node_modules', old)
+  if (removeLinkIfPresent(oldLink)) console.log('removed junction', old)
 }
-const newLink = path.join(profile, 'node_modules', NEW)
-if (!fs.existsSync(newLink)) {
-  removeLinkIfPresent(newLink)
+const link = path.join(profile, 'node_modules', NAME)
+if (!fs.existsSync(link)) {
+  removeLinkIfPresent(link)
   try {
-    fs.symlinkSync(source, newLink, 'junction')
-    console.log('created junction', NEW)
+    fs.symlinkSync(source, link, 'junction')
+    console.log('created junction', NAME)
   } catch (error) {
     console.log('junction failed:', error.message)
   }
 }
 
+// The insert entry is what actually loads the plugin.
+const block = [
+  '- insert:',
+  `    - id: ${NAME}`,
+  `      name: ${NAME}`,
+  '      config: {}',
+  '',
+].join('\n')
+let patch = fs.existsSync(patchPath) ? fs.readFileSync(patchPath, 'utf8') : ''
+const already = new RegExp(`^\\s*-\\s*id:\\s*['"]?${NAME}['"]?\\s*$`, 'm').test(patch)
+  || new RegExp(`insert:[\\s\\S]{0,200}?id:\\s*['"]?${NAME}['"]?`, 'm').test(patch)
+if (already) {
+  console.log('insert entry already present')
+} else {
+  if (patch.length > 0 && !patch.endsWith('\n')) patch += '\n'
+  fs.writeFileSync(patchPath, patch + block, 'utf8')
+  console.log('appended insert entry to', path.basename(patchPath))
+}
+
 const { createRequire } = require('node:module')
-const req = createRequire(path.join(profile, 'package.json'))
-console.log('resolved:', req.resolve(NEW + '/package.json'))
-const mod = req(NEW)
+const req = createRequire(pkgPath)
+console.log('resolved:', req.resolve(NAME + '/package.json'))
+const mod = req(NAME)
 console.log('exports :', Object.keys(mod).join(', '))
 console.log('bundles :', manifest.dsh.profile.bundles.join(', '))

@@ -1,25 +1,33 @@
 # Anti Empty Error
 
-`dsh-anti-empty-error` — a DeepSeek Harness plugin that stops a turn from dying
-when the model answers with nothing usable.
+`anti-empty-error` — a DeepSeek Harness plugin that stops a turn from dying
+silently when the model answers with nothing usable.
 
-Package: `dsh-anti-empty-error` · version 1.0.0 · MIT · DSH ≥ 0.2.2
+Package: `anti-empty-error` · version 1.0.0 · MIT · DSH ≥ 0.2.2
 
 ## The problem it solves
 
-`deepseek-v4.1-flash` sometimes ends a reply with only the raw control markers
-of a tool call it never made:
+Any model can end a reply with only the raw control markers of a tool call it
+never made — no prose, no tool call:
 
 ```
 </｜DSML｜ invoke>
 </｜DSML｜ calls>
 ```
 
-The adapters treat "no content blocks" as `EMPTY_RESPONSE`, but this reply *has*
+The harness treats "no content blocks" as `EMPTY_RESPONSE`, but this reply *has*
 one text block — so it is classified as a normal `stop`. The turn settles, no
 tool ran, nothing is retried, and the conversation looks dead.
 
-The same model also leaks whole tool calls into the text channel
+It is not specific to one provider or subscription tier: it is what a model does
+when it decides to act and then fails to emit the call. Any OpenAI- or
+Anthropic-shaped endpoint can produce it, and the harness has no notion of these
+markers at all — searching its 338 packages for `DSML` finds nothing, because the
+markers are just text the model emitted. Observed here with
+`deepseek-v4.1-flash`; the same shape shows up as `<invoke>`, `[TOOL_CALLS]`, or
+`"tool_calls":` depending on the model family.
+
+The same models also leak whole tool calls into the text channel
 (`<parameter name="old_string">…</parameter>` plus the closing markers), which
 is the same failure: the model wanted to act, the action never became a tool
 call.
@@ -46,7 +54,7 @@ is touched.
 
 | Case | Handled |
 | --- | --- |
-| Only `</｜DSML｜ invoke>` / `</｜DSML｜ calls>` markers (single or double bars) | yes |
+| Only closing control markers (single or double bars, any name) | yes |
 | Whitespace-only or zero-length reply | yes |
 | A tool call written into the text channel (ends with the closing markers, contains an unquoted `<parameter name=…>`) | yes |
 | Reasoning-only reply (thinking, no text, no tool call) | yes, configurable |
@@ -56,53 +64,51 @@ is touched.
 
 ## Install
 
-```powershell
-dsh plugin --profile desktop add dsh-anti-empty-error
-```
-
-Any profile name works — `desktop`, `web`, whatever you run:
+From npm:
 
 ```powershell
-dsh plugin --profile web add dsh-anti-empty-error
+dsh plugin --profile desktop add anti-empty-error
 ```
 
-From a checkout, source-install instead:
+Or wire it in by hand. The plugin is loaded through an explicit `insert` entry in
+the profile's `cordis.patch.yml`:
 
-```powershell
-dsh plugin --profile desktop add link:D:\path\to\dsh-anti-empty-error
+```yaml
+# %USERPROFILE%\.dsh\profiles\desktop\cordis.patch.yml
+- insert:
+    - id: anti-empty-error
+      name: anti-empty-error
+      config: {}
 ```
 
-Then fully quit and relaunch DeepSeek Harness — the profile's plugin layer is
-read at startup.
-
-Verify registration in `%USERPROFILE%\.dsh\profiles\desktop\package.json`:
-`dependencies` gains `"dsh-anti-empty-error"` and `dsh.profile.bundles` gains
-`"dsh-anti-empty-error"`.
-
-### Without the CLI
-
-`install-profile.cjs` does both halves of what the CLI does, in case the `dsh`
-executable is not on `PATH`:
+`name` is resolved by Node from the profile directory, so the package has to be
+reachable there. `install-profile.cjs` does all three steps — dependency,
+junction, insert entry:
 
 ```powershell
 node install-profile.cjs                      # default: %USERPROFILE%\.dsh\profiles\desktop
 node install-profile.cjs D:\path\to\profile   # or name the profile explicitly
 ```
 
-It backs up the profile's `package.json` to `package.json.bak-dsh-anti-empty-error`,
-writes the dependency and bundle entry, and creates the junction
-`node_modules\dsh-anti-empty-error` → this directory. A `link:` dependency
-across drives works, so the junction is equivalent to what pnpm would produce.
+Then fully quit and relaunch DeepSeek Harness — the plugin layer is read at
+startup.
+
+Verify: the profile's `package.json` gains
+`"anti-empty-error": "link:<this dir>"`, `node_modules\anti-empty-error` becomes
+a junction to this directory, and the insert entry above exists verbatim once.
+
+> `name` must stay a **package name**, not a file path. Node's ESM loader rejects
+> a bare Windows path (`ERR_UNSUPPORTED_ESM_URL_SCHEME`: `D:` is read as a URL
+> scheme), so a `name:` pointing at `lib/index.js` will not load.
 
 ## Configure
 
-Defaults are in `lib/index.js`; override them in the entry this plugin inserts
-into the profile's `cordis.patch.yml`:
+Defaults are in `lib/index.js`; override them in the insert entry:
 
 ```yaml
 - insert:
-    - id: 'dsh-anti-empty-error'
-      name: 'dsh-anti-empty-error'
+    - id: anti-empty-error
+      name: anti-empty-error
       config:
         dryRun: true                    # log only, do not rewrite (first run)
         catchLeakedToolCalls: false     # stop retrying leaked tool calls
@@ -133,8 +139,7 @@ A rewrite appends an `llm/retry` session event. In a session log:
 Select-String -Path "$env:USERPROFILE\.dsh\sessions\*\session.v4.jsonl.zstd" -Pattern 'llm/retry'
 ```
 
-The plugin also logs
-`[dsh-anti-empty-error] retry: control-residue -> EMPTY_RESPONSE`.
+The plugin also logs `[anti-empty-error] retry: control-residue -> EMPTY_RESPONSE`.
 
 ## Tests
 
@@ -174,24 +179,19 @@ nothing.
 
 ## Uninstall
 
-```powershell
-dsh plugin --profile desktop remove dsh-anti-empty-error
-```
+Delete the insert entry from the profile's `cordis.patch.yml`, drop
+`"anti-empty-error"` from the profile's `package.json` `dependencies`, and remove
+the `node_modules\anti-empty-error` junction. Restart.
 
-Without the CLI, undo the three edits: drop `"dsh-anti-empty-error"` from
-`dependencies` and from `dsh.profile.bundles` in the profile's `package.json`
-(or restore `package.json.bak-dsh-anti-empty-error`), then delete the junction
-`node_modules\dsh-anti-empty-error`.
-
-Or set `config.enabled: false` in the profile patch and restart — the plugin
-registers nothing and the profile stays untouched.
+Or set `config.enabled: false` and restart — the plugin registers nothing and the
+profile stays untouched.
 
 ## 中文说明
 
-这个插件的用途：模型偶尔会用一条**只有工具调用控制标记、没有正文**的回复结束回合
-（`</｜DSML｜ invoke>` 之类）。DSH 的适配器只把「零个内容块」判为空响应，而这条回复
-带了一个文本块，于是被当成正常 `stop`——回合结束、工具没执行、不会重试，对话看起来
-就死了。
+模型偶尔会用一条**只有工具调用控制标记、没有正文**的回复结束回合
+（`</｜DSML｜ invoke>` 之类）。这不是某一家服务商的特性：模型决定要动手、却没能真正发出
+工具调用时，就会留下这截残渣。而 DSH 的适配器只把「零个内容块」判为空响应，这条回复带了
+一个文本块，于是被当成正常 `stop`——回合结束、工具没执行、不会重试，对话看起来就死了。
 
 本插件挂在 `llm/stream` 上，在最终 `finish` 时判定：**reason 是 `stop`、没有流出任何
 工具调用、且剥掉控制标记后正文为空**，就把 finish 改成 `EMPTY_RESPONSE` 失败。这样
@@ -202,10 +202,10 @@ DSH 内置的 `dsh-llm-retry` 会按既有策略重试该步（默认 5 次，50
 不改请求、不改历史、不动 DSH 任何文件。**建议首次使用先设 `dryRun: true`**，观察一段
 时间确认没有误判再放开。
 
-## 收录声明 / Listing permission
-
-本项目授权 [DSH Plugin](https://dsh-plugin.org/) 收录本仓库，并在该站展示插件信息。
-
 ## License
 
 MIT
+
+## 收录声明
+
+本项目授权 [DSH Plugin](https://dsh-plugin.org/) 收录本仓库，并在该站展示插件信息。
