@@ -1,6 +1,13 @@
-// Register anti-empty-error in a DSH profile.
-// Three things: a `link:` dependency, a node_modules junction, and an explicit
-// `insert` entry in the profile's cordis.patch.yml (no bundle discovery).
+// Register anti-empty-error in a DSH profile through the bundle mechanism
+// (DSH 0.4.0-rc.1).
+//
+// Two manifest edits: a `link:` dependency and the ordered
+// `dsh.profile.bundles` entry. The launcher then applies the package's own
+// `dsh.bundle.patch` (cordis.patch.yml) automatically, so no explicit insert
+// is written to the profile's cordis.patch.yml any more. The junction is kept
+// as a fallback so Node can resolve the package from the profile directory
+// even when pnpm has not linked it yet.
+//
 // Usage: node install-profile.cjs [profileDir]
 const fs = require('node:fs')
 const os = require('node:os')
@@ -32,15 +39,17 @@ if (manifest.dependencies[NAME] !== `link:${source}`) {
   console.log('set dependency', NAME)
 }
 
-// The plugin is inserted explicitly, so it must not also arrive as a bundle:
-// two registrations would run the guard twice.
+// A bundle is listed in the profile's ordered bundle selection; the package's
+// own `dsh.bundle.patch` supplies the row that loads the plugin. Do not also
+// insert it by hand in cordis.patch.yml — that would register it twice.
 manifest.dsh = manifest.dsh || {}
 manifest.dsh.profile = manifest.dsh.profile || {}
-const sawBundles = manifest.dsh.profile.bundles || []
+const sawBundles = Array.isArray(manifest.dsh.profile.bundles) ? manifest.dsh.profile.bundles : []
 const bundles = sawBundles.filter((name) => name !== NAME && !LEGACY.includes(name))
-if (bundles.length !== sawBundles.length) {
+if (!bundles.includes(NAME)) bundles.push(NAME)
+if (JSON.stringify(bundles) !== JSON.stringify(sawBundles)) {
   changed = true
-  console.log('removed bundle entry', NAME)
+  console.log('set bundle selection', NAME)
 }
 manifest.dsh.profile.bundles = bundles
 
@@ -74,30 +83,27 @@ const link = path.join(profile, 'node_modules', NAME)
 if (!fs.existsSync(link)) {
   removeLinkIfPresent(link)
   try {
+    fs.mkdirSync(path.dirname(link), { recursive: true })
     fs.symlinkSync(source, link, 'junction')
     console.log('created junction', NAME)
   } catch (error) {
     console.log('junction failed:', error.message)
+    process.exitCode = 1
   }
 }
 
-// The insert entry is what actually loads the plugin.
-const block = [
-  '- insert:',
-  `    - id: ${NAME}`,
-  `      name: ${NAME}`,
-  '      config: {}',
-  '',
-].join('\n')
-let patch = fs.existsSync(patchPath) ? fs.readFileSync(patchPath, 'utf8') : ''
-const already = new RegExp(`^\\s*-\\s*id:\\s*['"]?${NAME}['"]?\\s*$`, 'm').test(patch)
-  || new RegExp(`insert:[\\s\\S]{0,200}?id:\\s*['"]?${NAME}['"]?`, 'm').test(patch)
-if (already) {
-  console.log('insert entry already present')
-} else {
-  if (patch.length > 0 && !patch.endsWith('\n')) patch += '\n'
-  fs.writeFileSync(patchPath, patch + block, 'utf8')
-  console.log('appended insert entry to', path.basename(patchPath))
+// Older versions of this script appended an explicit `insert` entry. With a
+// bundle registered it is redundant; leave the user's patch alone but say so.
+if (fs.existsSync(patchPath)) {
+  const patch = fs.readFileSync(patchPath, 'utf8')
+  const legacyInsert = new RegExp(`^\\s*-\\s*id:\\s*['"]?${NAME}['"]?\\s*$`, 'm').test(patch)
+    || new RegExp(`insert:[\\s\\S]{0,200}?id:\\s*['"]?${NAME}['"]?`, 'm').test(patch)
+  if (legacyInsert) {
+    console.log('WARNING: found an explicit insert entry for', NAME, 'in', path.basename(patchPath))
+    console.log('         remove it so the plugin is not loaded twice; the bundle patch now inserts it.')
+  } else {
+    console.log('no explicit insert entry needed in', path.basename(patchPath))
+  }
 }
 
 const { createRequire } = require('node:module')

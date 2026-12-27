@@ -3,7 +3,7 @@
 `anti-empty-error` — a DeepSeek Harness plugin that stops a turn from dying
 silently when the model answers with nothing usable.
 
-Package: `anti-empty-error` · version 1.0.0 · MIT · DSH ≥ 0.2.2
+Package: `anti-empty-error` · version 1.0.1 · MIT · DSH 0.2.2-rc.5 and 0.4.0-rc.1
 
 ## The problem it solves
 
@@ -40,10 +40,11 @@ One hook, on the `llm/stream` waterfall:
 2. At the final `finish`, if the reason is `stop` **and** no tool call was
    streamed **and** the text has no visible content once control markers are
    removed, replace the finish with an `EMPTY_RESPONSE` failure.
-3. `dsh-agent-loop` takes its normal error path (`agent/request-error`), and the
-   built-in `dsh-llm-retry` retries the step with the configured policy
-   (default: 5 retries, 500 ms–10 s backoff). The degenerate attempt is settled
-   as a non-surface `assistant/attempt`, so it never becomes history.
+3. `dsh-agent-loop` takes its normal error path — on DSH 0.4 it records the
+   attempt as a non-surface `assistant/attempt` and emits `agent/request-finish`
+   (on 0.2.2 it emitted `agent/request-error`) — and the built-in
+   `dsh-llm-retry` retries the step with the configured policy (default: 5
+   retries, 500 ms–10 s backoff). The degenerate attempt never becomes history.
 4. If every retry is degenerate, the turn fails with a real error instead of
    ending empty.
 
@@ -64,57 +65,64 @@ is touched.
 
 ## Install
 
-From npm:
+DSH **0.4.0-rc.1** installs a profile plugin as a *bundle*: the profile's
+`package.json` names the package in `dependencies` and in the ordered
+`dsh.profile.bundles` list, and the launcher applies the package's own
+`dsh.bundle.patch` (`cordis.patch.yml`), which inserts the row
+`id: anti-empty-error`. Nothing needs to be added to the profile's
+`cordis.patch.yml` by hand, and no manual junction is needed.
 
-```powershell
-dsh plugin --profile web add anti-empty-error
-```
+From npm, in the DSH 0.4 desktop app: open **Plugins** in the sidebar, add
+`anti-empty-error`, and enable it (installation enables it by default). The
+agent-facing `plugin_manager` tool performs the same installation through its
+`install_bundle` action with target `anti-empty-error`.
 
-Or wire it in by hand. The plugin is loaded through an explicit `insert` entry in
-the profile's `cordis.patch.yml`:
-
-```yaml
-# %USERPROFILE%\.dsh\profiles\desktop\cordis.patch.yml
-- insert:
-    - id: anti-empty-error
-      name: anti-empty-error
-      config: {}
-```
-
-`name` is resolved by Node from the profile directory, so the package has to be
-reachable there. `install-profile.cjs` does all three steps — dependency,
-junction, insert entry:
+From this checkout (local development), either point the same plugin manager at
+the directory (`install_bundle`, target `D:\path\to\anti-empty-error`), or run:
 
 ```powershell
 node install-profile.cjs                      # default: %USERPROFILE%\.dsh\profiles\desktop
 node install-profile.cjs D:\path\to\profile   # or name the profile explicitly
 ```
 
-Then fully quit and relaunch DeepSeek Harness — the plugin layer is read at
-startup.
+That writes `"anti-empty-error": "link:<this dir>"` into the profile's
+`dependencies`, appends `anti-empty-error` to `dsh.profile.bundles`, and creates
+the `node_modules\anti-empty-error` junction when it is missing. Restart DSH if
+the plugin page asks for it.
 
-Verify: the profile's `package.json` gains
-`"anti-empty-error": "link:<this dir>"`, `node_modules\anti-empty-error` becomes
-a junction to this directory, and the insert entry above exists verbatim once.
+Verify: the profile's `package.json` lists the dependency and the bundle, and
+the Plugins page shows the plugin's row running. If an older script version
+added an explicit `insert` entry for `anti-empty-error` to the profile's
+`cordis.patch.yml`, delete that entry — the bundle patch now inserts the row,
+and keeping both would register the plugin twice.
 
-> `name` must stay a **package name**, not a file path. Node's ESM loader rejects
+> DSH **0.2.2-rc.5** (the original target) predates bundle discovery: there the
+> package is wired in through an explicit `insert` entry in the profile's
+> `cordis.patch.yml` (`id` and `name` both `anti-empty-error`), with the package
+> reachable from the profile's `node_modules`. The plugin code is unchanged for
+> that version; see the `v1.0.0` tag for its install instructions.
+>
+> `name` must stay a **package name**, not a file path: Node's ESM loader rejects
 > a bare Windows path (`ERR_UNSUPPORTED_ESM_URL_SCHEME`: `D:` is read as a URL
 > scheme), so a `name:` pointing at `lib/index.js` will not load.
 
 ## Configure
 
-Defaults are in `lib/index.js`; override them in the insert entry:
+Defaults are in `lib/index.js`. On DSH 0.4 override them with a top-level entry
+in the profile's `cordis.patch.yml` — the profile patch is layered over the
+bundle patch, so the same row id is updated:
 
 ```yaml
-- insert:
-    - id: anti-empty-error
-      name: anti-empty-error
-      config:
-        dryRun: true                    # log only, do not rewrite (first run)
-        catchLeakedToolCalls: false     # stop retrying leaked tool calls
-        treatReasoningOnlyAsDegenerate: false
-        extraStripPatterns: []          # extra regex sources to strip
+- id: anti-empty-error
+  config:
+    dryRun: true                    # log only, do not rewrite (first run)
+    catchLeakedToolCalls: false     # stop retrying leaked tool calls
+    treatReasoningOnlyAsDegenerate: false
+    extraStripPatterns: []          # extra regex sources to strip
 ```
+
+On DSH 0.2.2-rc.5 the same options go in the `config` of the explicit `insert`
+entry.
 
 | Option | Default | Meaning |
 | --- | --- | --- |
@@ -165,9 +173,15 @@ producing one.
 
 ## Compatibility
 
-- DeepSeek Harness **0.2.2-rc.5** (tested); needs the `llm/stream` waterfall,
-  which is part of the public plugin API.
-- Node **≥ 24.9.0** (the version DSH itself requires).
+- DeepSeek Harness **0.4.0-rc.1** (tested 2026-12-27) and **0.2.2-rc.5**
+  (original build), declared as
+  `"engines": { "dsh": "^0.2.2-rc.5 || ^0.4.0-rc.1" }`. On 0.4.0-rc.1 the
+  plugin still hooks the public `llm/stream` waterfall; the rewritten `finish`
+  error is picked up by the built-in `dsh-llm-retry`, which now listens on
+  `agent/request-finish`. No other DSH API is used, and the request is never
+  mutated.
+- Node **≥ 24.9.0** (the version DSH itself requires; desktop 0.4.0-rc.1 ships
+  Node 24.22.3).
 - No platform-specific code; developed and tested on Windows.
 - No network access, no telemetry, no files written outside the session log that
   DSH already writes.
@@ -179,9 +193,10 @@ nothing.
 
 ## Uninstall
 
-Delete the insert entry from the profile's `cordis.patch.yml`, drop
-`"anti-empty-error"` from the profile's `package.json` `dependencies`, and remove
-the `node_modules\anti-empty-error` junction. Restart.
+On DSH 0.4.0-rc.1, remove the bundle from the **Plugins** page (or drop
+`anti-empty-error` from the profile's `dependencies` and `dsh.profile.bundles`
+and reinstall the profile's packages). On 0.2.2-rc.5, delete the explicit
+`insert` entry, the dependency, and the junction. Restart.
 
 Or set `config.enabled: false` and restart — the plugin registers nothing and the
 profile stays untouched.
@@ -201,6 +216,10 @@ DSH 内置的 `dsh-llm-retry` 会按既有策略重试该步（默认 5 次，50
 
 不改请求、不改历史、不动 DSH 任何文件。**建议首次使用先设 `dryRun: true`**，观察一段
 时间确认没有误判再放开。
+
+从 0.4.0-rc.1 起，插件按 profile bundle 安装：在侧栏「插件」页添加
+`anti-empty-error` 即可，启动器会自动读取包内的 `cordis.patch.yml` 并插入该行，
+不再需要手写 `insert` 或手工建 junction。仅 0.2.2-rc.5 需要旧的显式 `insert` 方式。
 
 ## License
 

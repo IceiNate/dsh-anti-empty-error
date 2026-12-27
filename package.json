@@ -1,6 +1,6 @@
 {
   "name": "anti-empty-error",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "description": "Retry a DeepSeek Harness turn when the model answers with only tool-call control residue or leaks a tool call into plain text, instead of ending the turn with nothing.",
   "type": "module",
   "main": "lib/index.js",
@@ -35,7 +35,8 @@
     "guard"
   ],
   "engines": {
-    "node": ">=24.9.0"
+    "node": ">=24.9.0",
+    "dsh": "^0.2.2-rc.5 || ^0.4.0-rc.1"
   },
   "repository": {
     "type": "git",
